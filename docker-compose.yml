@@ -1,0 +1,88 @@
+﻿version: "3.9"
+
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
+      MYSQL_DATABASE: ${MYSQL_DB:-faceclock}
+      MYSQL_USER: ${MYSQL_USER:-faceclock}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-faceclock}
+    volumes:
+      - ./data/mysql:/var/lib/mysql
+    ports:
+      - "3306:3306"
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+
+  init:
+    build: .
+    restart: "no"
+    env_file: .env
+    depends_on:
+      - mysql
+      - redis
+    command: sh -c "python /scripts/wait_for_mysql.py && python /scripts/init_db.py && python /scripts/seed_admin.py"
+
+  api:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    depends_on:
+      - mysql
+      - redis
+      - init
+    volumes:
+      - ./data/video:/data/video
+    ports:
+      - "8000:8000"
+
+  worker:
+    build: .
+    restart: unless-stopped
+    command: celery -A app.tasks.celery_app.celery_app worker -l info
+    env_file: .env
+    depends_on:
+      - mysql
+      - redis
+      - init
+    volumes:
+      - ./data/video:/data/video
+
+  beat:
+    build: .
+    restart: unless-stopped
+    command: celery -A app.tasks.celery_app.celery_app beat -l info
+    env_file: .env
+    depends_on:
+      - mysql
+      - redis
+      - init
+    volumes:
+      - ./data/video:/data/video
+
+  streamer:
+    build: .
+    restart: unless-stopped
+    command: python -m app.services.video.run_streams
+    env_file: .env
+    depends_on:
+      - mysql
+      - redis
+      - init
+    volumes:
+      - ./data/video:/data/video
+
+  frontend:
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "5173:80"
